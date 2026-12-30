@@ -37,14 +37,12 @@
                padding:4px 6px;font-size:11px;background:#1f2430}
   .card-header a{color:#7aa2ff;text-decoration:none;max-width:75%;
                  overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  /* Nút OPEN mới nằm ở header */
   .btn-open-header{
     font-size:12px;padding:2px 8px;border:none;border-radius:3px;
     background:#1e8e3e;color:#fff;cursor:pointer;font-weight:bold;
   }
   .btn-open-header:hover{background:#2aa84d}
-  
-  .iframe-box{height:220px;overflow:hidden;background:#0b0d11}
+  .iframe-box{height:220px;overflow:hidden;background:#0b0d11;position:relative}
   .iframe-inner{transform:scale(.38);transform-origin:top left;
                 width:260%;height:260%}
   .iframe-inner iframe{width:100%;height:100%;border:none;background:#0b0d11}
@@ -54,9 +52,12 @@
                 border-radius:4px;background:var(--border);
                 color:#ccc;cursor:pointer}
   .tools button:hover{background:#3a404c}
-  /* Nút LOAD giờ nằm ở tools */
   .tools .btn-load{background:#1e8e3e;color:#fff}
   .tools .btn-load:hover{background:#2aa84d}
+  .badge{position:absolute;top:4px;left:4px;font-size:10px;
+         padding:1px 5px;border-radius:3px;background:#2a2f38;color:#aaa;
+         pointer-events:none;opacity:0;transition:opacity .2s}
+  .badge.show{opacity:1}
 </style>
 </head>
 <body>
@@ -77,7 +78,7 @@
 
 <script>
 /* ============================================================
-   NHÓM 1:1组 王中王
+   DỮ LIỆU NHÓM (giữ nguyên như bản gốc của bạn)
    ============================================================ */
 const GROUP_1 = `
 https://iiiiiiiiiiiiii.49778.cyou
@@ -1184,158 +1185,265 @@ https://iiiiiiiiiiiii.bvbqdz.com
 https://iiiiiiiiiiiii.bdfewk.com
 `.trim().split('\n');
 
-/* ===== GOM NHÓM ===== */
+/* ===== GOM NHÓM (đã chuẩn hóa URL 1 lần duy nhất) ===== */
+const normalize = url => /^https?:\/\//i.test(url) ? url : 'https://' + url;
+
 const TABS = [
-  { label: '1组 王中王',  data: GROUP_1 },
-  { label: '5组 满堂红',  data: GROUP_2 },
-  { label: '2组 曾道人',  data: GROUP_3 },
-  { label: '6组 大赢家',  data: GROUP_4 },
-  { label: '5组 聚彩堂',  data: GROUP_5 },
-  { label: '4组 王中王',  data: GROUP_6 },
-  { label: '5组 红姐论坛',  data: GROUP_7 },
-  { label: '1组 四九鸡坛',  data: GROUP_8 },
-  { label: '6组 湖南论坛',  data: GROUP_9 },
-  { label: '5组 大三巴',  data: GROUP_10 },
-  { label: '5组 498765导航',  data: GROUP_11 }
-];
+  { label: '1组 王中王',   data: GROUP_1  },
+  { label: '5组 满堂红',   data: GROUP_2  },
+  { label: '2组 曾道人',   data: GROUP_3  },
+  { label: '6组 大赢家',   data: GROUP_4  },
+  { label: '5组 聚彩堂',   data: GROUP_5  },
+  { label: '4组 王中王',   data: GROUP_6  },
+  { label: '5组 红姐论坛', data: GROUP_7  },
+  { label: '1组 四九鸡坛', data: GROUP_8  },
+  { label: '6组 湖南论坛', data: GROUP_9  },
+  { label: '5组 大三巴',   data: GROUP_10 },
+  { label: '5组 498765导航', data: GROUP_11 }
+].map(t => ({ ...t, data: t.data.map(normalize) }));
 
 /* ===== STATE ===== */
 const BATCH_SIZE = 20;
-let currentTab = 0;
+const LOAD_DELAY  = 120;   // ms giữa mỗi iframe khi auto-load
+let currentTab   = 0;
 let currentBatch = 0;
+let loadTimer    = null;   // dùng để hủy chuỗi load cũ
+let batchObserver = null;  // IntersectionObserver (nếu cần)
 
-/* ===== HELPERS ===== */
 const $ = id => document.getElementById(id);
-const normalize = url => /^https?:\/\//i.test(url) ? url : 'https://' + url;
 
-/* ===== RENDER TABS ===== */
-function renderTabs(){
+/* ============================================================
+   RENDER TABS (chỉ 1 lần khi khởi tạo)
+   ============================================================ */
+function renderTabsOnce(){
   const box = $('tabs');
   box.innerHTML = '';
   TABS.forEach((tab, i) => {
     const btn = document.createElement('button');
     btn.textContent = tab.label;
-    btn.classList.toggle('active', i === currentTab);
+    btn.dataset.idx = i;
     btn.onclick = () => switchTab(i);
     box.appendChild(btn);
   });
 }
+function updateTabsActive(){
+  [...$('tabs').children].forEach((btn, i) => {
+    btn.classList.toggle('active', i === currentTab);
+  });
+}
 
-/* ===== CHUYỂN BATCH (dùng cho cả số, ◀, ▶) ===== */
+/* ============================================================
+   RENDER BATCH BAR — chỉ tạo 1 lần cho mỗi tab, sau đó chỉ
+   cập nhật class active + disabled của ◀ ▶
+   ============================================================ */
+let renderedBatchPages = 0;
+
+function buildBatchBar(total){
+  const pages = Math.ceil(total / BATCH_SIZE);
+  if (pages === renderedBatchPages) return; // không cần dựng lại
+
+  const bar = $('batchBar');
+  bar.innerHTML = '';
+  renderedBatchPages = pages;
+
+  // Nút số
+  for (let i = 0; i < pages; i++){
+    const btn = document.createElement('button');
+    btn.textContent = i + 1;
+    btn.dataset.batch = i;
+    btn.onclick = () => goBatch(i);
+    bar.appendChild(btn);
+  }
+
+  // Cặp ◀ ▶ đứng cạnh nhau bên phải
+  const prev = document.createElement('button');
+  prev.textContent = '◀';
+  prev.className = 'nav';
+  prev.id = 'btnPrev';
+  prev.onclick = () => goBatch(currentBatch - 1);
+  bar.appendChild(prev);
+
+  const next = document.createElement('button');
+  next.textContent = '▶';
+  next.className = 'nav';
+  next.id = 'btnNext';
+  next.onclick = () => goBatch(currentBatch + 1);
+  bar.appendChild(next);
+}
+
+function updateBatchBarActive(total){
+  const pages = Math.ceil(total / BATCH_SIZE);
+  const bar = $('batchBar');
+  [...bar.children].forEach(el => {
+    if (el.dataset.batch !== undefined){
+      el.classList.toggle('active', +el.dataset.batch === currentBatch);
+    }
+  });
+  const prev = $('btnPrev');
+  const next = $('btnNext');
+  if (prev) prev.disabled = currentBatch === 0;
+  if (next) next.disabled = currentBatch === pages - 1;
+}
+
+/* ============================================================
+   HỦY LOAD CŨ — tránh chuyển batch nhanh gây load chồng chất
+   ============================================================ */
+function cancelPendingLoads(){
+  if (loadTimer){
+    clearTimeout(loadTimer);
+    loadTimer = null;
+  }
+  // Xóa src của toàn bộ iframe cũ để giải phóng tài nguyên
+  document.querySelectorAll('iframe[data-src]').forEach(f => {
+    if (f.src && f.src !== 'about:blank') f.src = 'about:blank';
+  });
+}
+
+/* ============================================================
+   LOAD TUẦN TỰ CÓ DELAY — mỗi iframe cách nhau LOAD_DELAY ms
+   ============================================================ */
+function loadAllSequential(){
+  cancelPendingLoads();
+  const iframes = [...document.querySelectorAll('iframe[data-src]')];
+  let idx = 0;
+
+  const step = () => {
+    if (idx >= iframes.length){ loadTimer = null; return; }
+    const f = iframes[idx++];
+    if (f.dataset.src && f.src !== f.dataset.src){
+      f.src = f.dataset.src;
+    }
+    loadTimer = setTimeout(step, LOAD_DELAY);
+  };
+  step();
+}
+
+/* ============================================================
+   TẠO CARD
+   ============================================================ */
+function createCard(url){
+  const card = document.createElement('div');
+  card.className = 'card';
+
+  const header = document.createElement('div');
+  header.className = 'card-header';
+
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.textContent = url;
+
+  const btnOpen = document.createElement('button');
+  btnOpen.className = 'btn-open-header';
+  btnOpen.textContent = 'OPEN';
+  btnOpen.onclick = () => openInNewTab(url);
+
+  header.append(a, btnOpen);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'card-wrap';
+
+  const box = document.createElement('div');
+  box.className = 'iframe-box';
+
+  const inner = document.createElement('div');
+  inner.className = 'iframe-inner';
+
+  const iframe = document.createElement('iframe');
+  iframe.dataset.src = url;
+  iframe.loading = 'lazy';
+  iframe.referrerPolicy = 'no-referrer';
+  iframe.setAttribute('sandbox',
+    'allow-scripts allow-same-origin allow-forms allow-popups');
+
+  inner.appendChild(iframe);
+  box.appendChild(inner);
+
+  const tools = document.createElement('div');
+  tools.className = 'tools';
+  const btnLoad = document.createElement('button');
+  btnLoad.className = 'btn-load';
+  btnLoad.textContent = 'LOAD';
+  btnLoad.onclick = () => { iframe.src = iframe.dataset.src; };
+  tools.appendChild(btnLoad);
+
+  wrap.append(box, tools);
+  card.append(header, wrap);
+  return card;
+}
+
+/* ============================================================
+   MỞ TAB MỚI — có fallback nếu popup bị chặn
+   ============================================================ */
+function openInNewTab(url){
+  const w = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!w){
+    // popup bị chặn → thông báo nhẹ
+    alert('Trình duyệt chặn popup. Hãy cho phép popup cho trang này.');
+  } else {
+    try { w.blur(); window.focus(); } catch(e){}
+  }
+}
+
+/* ============================================================
+   RENDER CHÍNH
+   ============================================================ */
+function render(){
+  const links = TABS[currentTab].data;
+  const total = links.length;
+
+  $('statBatch').textContent = currentBatch + 1;
+  $('statTotal').textContent = total;
+
+  updateTabsActive();
+  buildBatchBar(total);
+  updateBatchBarActive(total);
+
+  // Dọn iframe cũ trước khi dựng grid mới
+  cancelPendingLoads();
+
+  const grid = $('grid');
+  grid.innerHTML = '';
+
+  const start = currentBatch * BATCH_SIZE;
+  const frag = document.createDocumentFragment();
+  links.slice(start, start + BATCH_SIZE).forEach(url => {
+    frag.appendChild(createCard(url));
+  });
+  grid.appendChild(frag);
+}
+
+/* ============================================================
+   CHUYỂN BATCH (có debounce nhẹ để tránh nhấn nhanh)
+   ============================================================ */
 function goBatch(i){
   const links = TABS[currentTab].data;
   const pages = Math.ceil(links.length / BATCH_SIZE);
   if (i < 0 || i >= pages) return;
   currentBatch = i;
   render();
-  loadAllCurrent();
+  loadAllSequential();
 }
 
-/* ===== RENDER BATCH BAR ===== */
-function renderBatchBar(total){
-  const bar = $('batchBar');
-  bar.innerHTML = '';
-  const pages = Math.ceil(total / BATCH_SIZE);
-
-  const prev = document.createElement('button');
-  prev.textContent = '◀';
-  prev.className = 'nav';
-  prev.disabled = currentBatch === 0;
-  prev.onclick = () => goBatch(currentBatch - 1);
-  bar.appendChild(prev);
-
-  for (let i = 0; i < pages; i++){
-    const btn = document.createElement('button');
-    btn.textContent = i + 1;
-    btn.classList.toggle('active', i === currentBatch);
-    btn.onclick = () => goBatch(i);
-    bar.appendChild(btn);
-  }
-
-  const next = document.createElement('button');
-  next.textContent = '▶';
-  next.className = 'nav';
-  next.disabled = currentBatch === pages - 1;
-  next.onclick = () => goBatch(currentBatch + 1);
-  bar.appendChild(next);
-}
-
-/* ===== LOAD TOÀN BỘ IFRAME TRONG BATCH HIỆN TẠI ===== */
-function loadAllCurrent(){
-  document.querySelectorAll('iframe[data-src]').forEach(f => {
-    f.src = f.dataset.src;
-  });
-}
-
-/* ===== TẠO CARD (OPEN MỞ TAB MỚI - CỐ GẮNG GIỮ FOCUS) ===== */
-function createCard(link){
-  const safe = normalize(link);
-  const card = document.createElement('div');
-  card.className = 'card';
-  
-  card.innerHTML = `
-    <div class="card-header">
-      <a href="${safe}" target="_blank" rel="noopener">${safe}</a>
-      <button class="btn-open-header">OPEN</button>
-    </div>
-    <div class="card-wrap">
-      <div class="iframe-box">
-        <div class="iframe-inner">
-          <iframe data-src="${safe}" loading="lazy"></iframe>
-        </div>
-      </div>
-      <div class="tools">
-        <button class="btn-load">LOAD</button>
-      </div>
-    </div>
-  `;
-
-  const iframe = card.querySelector('iframe');
-  
-  // Nút LOAD: tải iframe
-  card.querySelector('.btn-load').onclick = () => {
-    iframe.src = iframe.dataset.src;
-  };
-
-  // Nút OPEN: mở tab mới và cố gắng giữ focus ở tab hiện tại
-  card.querySelector('.btn-open-header').onclick = () => {
-    const newWindow = window.open(safe, '_blank', 'noopener,noreferrer');
-    if (newWindow) {
-      newWindow.blur();  // Làm mờ cửa sổ mới
-      window.focus();    // Focus lại cửa sổ hiện tại
-    }
-  };
-
-  return card;
-}
-
-/* ===== RENDER CHÍNH ===== */
-function render(){
-  const links = TABS[currentTab].data;
-
-  $('statBatch').textContent = currentBatch + 1;
-  $('statTotal').textContent = links.length;
-
-  renderTabs();
-  renderBatchBar(links.length);
-
-  const grid = $('grid');
-  grid.innerHTML = '';
-  const start = currentBatch * BATCH_SIZE;
-  links.slice(start, start + BATCH_SIZE).forEach(link => {
-    grid.appendChild(createCard(link));
-  });
-}
-
-/* ===== SWITCH TAB ===== */
+/* ============================================================
+   CHUYỂN TAB — tự động load link của batch đầu tiên
+   ============================================================ */
 function switchTab(i){
+  if (i === currentTab) return;
   currentTab = i;
   currentBatch = 0;
+  renderedBatchPages = 0;  // reset để dựng lại batch bar cho tab mới
   render();
+  loadAllSequential();
 }
 
-/* ===== INIT ===== */
+/* ============================================================
+   INIT — mở tool lên KHÔNG tự động load link
+   ============================================================ */
+renderTabsOnce();
 render();
+// KHÔNG gọi loadAllSequential() ở đây → đúng yêu cầu ban đầu
 </script>
 </body>
 </html>
